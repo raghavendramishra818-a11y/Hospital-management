@@ -15,6 +15,8 @@ import {
   verifyPassword,
   verifySessionToken,
 } from "./server/crypto.ts";
+import { auditLogStore } from "./server/auditLog.ts";
+import { generateIntroSceneAudio, isAllowedVoice } from "./server/introVideo.ts";
 import { isEmailConfigured, sendVerificationEmail } from "./server/mailer.ts";
 import { emailOtpTable } from "./server/otpTable.ts";
 import { hmsStore } from "./server/store.ts";
@@ -56,6 +58,16 @@ function getBearerAuth(req: Request): SessionClaims | null {
 function requireAuth(req: AuthenticatedRequest, res: Response, next: NextFunction) {
   const claims = getBearerAuth(req);
   if (!claims) {
+    auditLogStore.record({
+      category: "auth",
+      action: "UNAUTHORIZED_ACCESS",
+      actorName: "Unauthenticated Client",
+      actorRole: "anonymous",
+      target: `${req.method} ${req.path}`,
+      source: "ui-api",
+      status: "denied",
+      details: "Rejected request missing valid Bearer session token.",
+    });
     res.status(401).json({ error: "Authentication required. Please sign in." });
     return;
   }
@@ -83,6 +95,32 @@ async function startServer() {
       hasDoctor: hmsStore.hasRoleAccount("doctor"),
       smtpConfigured: isEmailConfigured(),
     });
+  });
+
+  app.post("/api/intro/narrate", async (req: Request, res: Response) => {
+    try {
+      const sceneId = typeof req.body?.sceneId === "string" ? req.body.sceneId.trim() : "";
+      const voiceName = isAllowedVoice(req.body?.voiceName) ? req.body.voiceName : "Kore";
+
+      if (!sceneId) {
+        res.status(400).json({ error: "A valid sceneId is required." });
+        return;
+      }
+
+      const result = await generateIntroSceneAudio({ sceneId, voiceName });
+      res.json(result);
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : "Failed to generate AI narration.";
+      const status =
+        errMsg.includes("GEMINI_API_KEY") ||
+        errMsg.includes("API_KEY_INVALID") ||
+        errMsg.includes("PERMISSION_DENIED")
+          ? 503
+          : errMsg.includes("Unknown introductory")
+            ? 400
+            : 500;
+      res.status(status).json({ error: errMsg });
+    }
   });
 
   app.get("/api/auth/me", requireAuth, (req: AuthenticatedRequest, res: Response) => {
@@ -166,6 +204,18 @@ async function startServer() {
         purpose: "register",
       });
 
+      auditLogStore.record({
+        category: "auth",
+        action: "REGISTER_CODE_SENT",
+        actorName: name,
+        actorEmail: email,
+        actorRole: role,
+        target: `${role} portal registration`,
+        source: "auth-gate",
+        status: "success",
+        details: `Issued 6-digit registration OTP via ${delivery.mode}.`,
+      });
+
       res.json({
         challengeId,
         maskedEmail: maskEmail(email),
@@ -201,6 +251,17 @@ async function startServer() {
 
     const attempts = emailOtpTable.incrementAttempts(challengeId);
     if (!verifyOtpDigest(challenge.challenge_id, challenge.email, code, challenge.code_hash)) {
+      auditLogStore.record({
+        category: "auth",
+        action: "REGISTER_OTP_FAILED",
+        actorName: challenge.name,
+        actorEmail: challenge.email,
+        actorRole: challenge.role,
+        target: `${challenge.role} portal registration`,
+        source: "auth-gate",
+        status: "denied",
+        details: `Invalid registration OTP attempt (${attempts}/5).`,
+      });
       res.status(401).json({
         error: `Invalid verification code. ${Math.max(0, 5 - attempts)} attempts remaining.`,
       });
@@ -233,6 +294,18 @@ async function startServer() {
       emailVerified: true,
     });
 
+    auditLogStore.record({
+      category: "user",
+      action: "REGISTER_VERIFIED",
+      actorName: user.name,
+      actorEmail: user.email,
+      actorRole: user.role,
+      target: `User #${user.id} (${user.email})`,
+      source: "auth-gate",
+      status: "success",
+      details: `Verified EmailOTP and created ${user.role} account.`,
+    });
+
     const token = signSessionToken({
       userId: user.id,
       email: user.email,
@@ -257,6 +330,17 @@ async function startServer() {
 
       const user = hmsStore.findUserByEmailAndRole(email, role);
       if (!user || !verifyPassword(password, user.passwordHash)) {
+        auditLogStore.record({
+          category: "auth",
+          action: "LOGIN_PASSWORD_FAILED",
+          actorName: user?.name ?? email,
+          actorEmail: email,
+          actorRole: role,
+          target: `${role} portal login`,
+          source: "auth-gate",
+          status: "denied",
+          details: "Invalid password or unmatched portal account.",
+        });
         res.status(401).json({ error: "Invalid email, password, or portal role." });
         return;
       }
@@ -281,6 +365,18 @@ async function startServer() {
         role: user.role,
         code,
         purpose: "login",
+      });
+
+      auditLogStore.record({
+        category: "auth",
+        action: "LOGIN_CODE_SENT",
+        actorName: user.name,
+        actorEmail: user.email,
+        actorRole: user.role,
+        target: `${user.role} portal login`,
+        source: "auth-gate",
+        status: "success",
+        details: `Password verified; issued EmailOTP via ${delivery.mode}.`,
       });
 
       res.json({
@@ -318,6 +414,17 @@ async function startServer() {
 
     const attempts = emailOtpTable.incrementAttempts(challengeId);
     if (!verifyOtpDigest(challenge.challenge_id, challenge.email, code, challenge.code_hash)) {
+      auditLogStore.record({
+        category: "auth",
+        action: "LOGIN_OTP_FAILED",
+        actorName: challenge.name,
+        actorEmail: challenge.email,
+        actorRole: challenge.role,
+        target: `${challenge.role} portal login`,
+        source: "auth-gate",
+        status: "denied",
+        details: `Invalid login EmailOTP attempt (${attempts}/5).`,
+      });
       res.status(401).json({
         error: `Invalid verification code. ${Math.max(0, 5 - attempts)} attempts remaining.`,
       });
@@ -338,6 +445,18 @@ async function startServer() {
       email: user.email,
       name: user.name,
       role: user.role,
+    });
+
+    auditLogStore.record({
+      category: "auth",
+      action: "LOGIN_VERIFIED",
+      actorName: user.name,
+      actorEmail: user.email,
+      actorRole: user.role,
+      target: `${user.role} portal session`,
+      source: "auth-gate",
+      status: "success",
+      details: "Completed 2-step password + EmailOTP sign-in.",
     });
 
     res.json({ token, user });
@@ -374,6 +493,18 @@ async function startServer() {
         purpose: updated.purpose,
       });
 
+      auditLogStore.record({
+        category: "auth",
+        action: "OTP_RESENT",
+        actorName: updated.name,
+        actorEmail: updated.email,
+        actorRole: updated.role,
+        target: `${updated.purpose} verification`,
+        source: "auth-gate",
+        status: "success",
+        details: `Re-issued fresh EmailOTP via ${delivery.mode}.`,
+      });
+
       res.json({
         challengeId: updated.challenge_id,
         maskedEmail: maskEmail(updated.email),
@@ -388,18 +519,70 @@ async function startServer() {
   });
 
   // -------------------------------------------------------------------------
-  // Admin User Provisioning Endpoints (Authenticated Admin Only)
+  // Admin User Provisioning & Audit Log Endpoints (Authenticated Admin Only)
   // -------------------------------------------------------------------------
-  app.get("/api/admin/users", requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  app.get("/api/admin/audit-logs", requireAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.auth!.role !== "admin") {
+      auditLogStore.record({
+        category: "system",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: "GET /api/admin/audit-logs",
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked non-Admin access to system Audit Logs.",
+      });
       res.status(403).json({ error: "Admin privileges required." });
       return;
     }
+    res.json({ logs: auditLogStore.list() });
+  });
+
+  app.get("/api/admin/users", requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    if (req.auth!.role !== "admin") {
+      auditLogStore.record({
+        category: "user",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: "GET /api/admin/users",
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked non-Admin access to user directory.",
+      });
+      res.status(403).json({ error: "Admin privileges required." });
+      return;
+    }
+    auditLogStore.record({
+      category: "user",
+      action: "ADMIN_USERS_ACCESSED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: "User Accounts Directory",
+      source: "ui-api",
+      status: "success",
+      details: "Loaded provisioned hospital user accounts.",
+    });
     res.json({ users: hmsStore.listPublicUsers() });
   });
 
   app.post("/api/admin/users", requireAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.auth!.role !== "admin") {
+      auditLogStore.record({
+        category: "user",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: "POST /api/admin/users",
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked non-Admin user creation attempt.",
+      });
       res.status(403).json({ error: "Admin privileges required." });
       return;
     }
@@ -425,11 +608,33 @@ async function startServer() {
       passwordHash: hashPassword(password),
       emailVerified: true,
     });
+    auditLogStore.record({
+      category: "user",
+      action: "USER_PROVISIONED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `User #${user.id} (${user.email})`,
+      source: "ui-api",
+      status: "success",
+      details: `Admin provisioned verified ${user.role} account for ${user.name}.`,
+    });
     res.status(201).json({ user });
   });
 
   app.delete("/api/admin/users/:id", requireAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.auth!.role !== "admin") {
+      auditLogStore.record({
+        category: "user",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: `DELETE /api/admin/users/${req.params.id}`,
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked non-Admin user deletion attempt.",
+      });
       res.status(403).json({ error: "Admin privileges required." });
       return;
     }
@@ -442,10 +647,22 @@ async function startServer() {
       res.status(400).json({ error: "You cannot delete your own active Admin account." });
       return;
     }
+    const existingUser = hmsStore.findUserById(id);
     if (!hmsStore.deleteUser(id)) {
       res.status(404).json({ error: "User not found." });
       return;
     }
+    auditLogStore.record({
+      category: "user",
+      action: "USER_DELETED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `User #${id} (${existingUser?.email ?? "unknown"})`,
+      source: "ui-api",
+      status: "success",
+      details: `Removed ${existingUser?.role ?? "user"} account.`,
+    });
     res.json({ deleted: true });
   });
 
@@ -453,11 +670,34 @@ async function startServer() {
   // Protected HMS Endpoints (Authenticated Role Derived Strictly From Token)
   // -------------------------------------------------------------------------
   app.get("/api/hms/state", requireAuth, (req: AuthenticatedRequest, res: Response) => {
-    res.json(hmsStore.getStateForRole(req.auth!.role, req.auth!.userId));
+    const state = hmsStore.getStateForRole(req.auth!.role, req.auth!.userId);
+    auditLogStore.record({
+      category: "system",
+      action: "HMS_STATE_ACCESSED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `${req.auth!.role} portal state`,
+      source: "ui-api",
+      status: "success",
+      details: `Loaded role-scoped workspace (${state.patients.length} patients, ${state.doctors.length} doctors, ${state.appointments.length} appointments).`,
+    });
+    res.json(state);
   });
 
   app.post("/api/patients", requireAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.auth!.role === "patient") {
+      auditLogStore.record({
+        category: "patient",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: "POST /api/patients",
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked Patient-role attempt to create clinical patient record.",
+      });
       res.status(403).json({ error: "Access denied. Only Doctors or Admins can add patients." });
       return;
     }
@@ -495,11 +735,33 @@ async function startServer() {
       ward,
       admissionStatus,
     });
+    auditLogStore.record({
+      category: "patient",
+      action: "PATIENT_CREATED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `Patient #${patient.id} (${patient.name})`,
+      source: "ui-api",
+      status: "success",
+      details: `Registered ${patient.admissionStatus} record in ${patient.ward}.`,
+    });
     res.status(201).json({ patient });
   });
 
   app.patch("/api/patients/:id", requireAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.auth!.role === "patient") {
+      auditLogStore.record({
+        category: "patient",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: `PATCH /api/patients/${req.params.id}`,
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked Patient-role attempt to modify clinical care record.",
+      });
       res.status(403).json({ error: "Access denied. Only Doctors or Admins can update patient care records." });
       return;
     }
@@ -513,11 +775,34 @@ async function startServer() {
       res.status(404).json({ error: "Patient not found." });
       return;
     }
+    const changedFields = Object.keys(req.body ?? {}).filter((k) => req.body[k] !== undefined);
+    auditLogStore.record({
+      category: "patient",
+      action: "PATIENT_CARE_UPDATED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `Patient #${updated.id} (${updated.name})`,
+      source: "ui-api",
+      status: "success",
+      details: `Updated clinical fields: ${changedFields.join(", ") || "care record"}.`,
+    });
     res.json({ patient: updated });
   });
 
   app.delete("/api/patients/:id", requireAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.auth!.role === "patient") {
+      auditLogStore.record({
+        category: "patient",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: `DELETE /api/patients/${req.params.id}`,
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked Patient-role attempt to delete clinical patient record.",
+      });
       res.status(403).json({ error: "Access denied." });
       return;
     }
@@ -526,11 +811,33 @@ async function startServer() {
       res.status(404).json({ error: "Patient not found." });
       return;
     }
+    auditLogStore.record({
+      category: "patient",
+      action: "PATIENT_DELETED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `Patient #${id}`,
+      source: "ui-api",
+      status: "success",
+      details: "Removed patient record and linked appointments.",
+    });
     res.json({ deleted: true });
   });
 
   app.post("/api/doctors", requireAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.auth!.role !== "admin") {
+      auditLogStore.record({
+        category: "directory",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: "POST /api/doctors",
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked non-Admin attempt to add doctor.",
+      });
       res.status(403).json({ error: "Access denied. Only Admins can add doctors." });
       return;
     }
@@ -549,11 +856,33 @@ async function startServer() {
       room,
       availability,
     });
+    auditLogStore.record({
+      category: "directory",
+      action: "DOCTOR_ADDED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `Doctor #${doctor.id} (${doctor.name})`,
+      source: "ui-api",
+      status: "success",
+      details: `Added ${doctor.post} in ${doctor.department} (${doctor.shift} shift).`,
+    });
     res.status(201).json({ doctor });
   });
 
   app.delete("/api/doctors/:id", requireAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.auth!.role !== "admin") {
+      auditLogStore.record({
+        category: "directory",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: `DELETE /api/doctors/${req.params.id}`,
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked non-Admin attempt to remove doctor.",
+      });
       res.status(403).json({ error: "Access denied. Only Admins can remove doctors." });
       return;
     }
@@ -562,11 +891,33 @@ async function startServer() {
       res.status(404).json({ error: "Doctor not found." });
       return;
     }
+    auditLogStore.record({
+      category: "directory",
+      action: "DOCTOR_REMOVED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `Doctor #${id}`,
+      source: "ui-api",
+      status: "success",
+      details: "Removed doctor from hospital directory.",
+    });
     res.json({ deleted: true });
   });
 
   app.post("/api/staff", requireAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.auth!.role !== "admin") {
+      auditLogStore.record({
+        category: "directory",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: "POST /api/staff",
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked non-Admin attempt to add staff member.",
+      });
       res.status(403).json({ error: "Access denied. Only Admins can add staff members." });
       return;
     }
@@ -583,11 +934,33 @@ async function startServer() {
       return;
     }
     const member = hmsStore.addStaff({ name, post, department, shift, phone, station });
+    auditLogStore.record({
+      category: "directory",
+      action: "STAFF_ADDED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `Staff #${member.id} (${member.name})`,
+      source: "ui-api",
+      status: "success",
+      details: `Added ${member.post} in ${member.department} (${member.shift} shift).`,
+    });
     res.status(201).json({ staff: member });
   });
 
   app.delete("/api/staff/:id", requireAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.auth!.role !== "admin") {
+      auditLogStore.record({
+        category: "directory",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: `DELETE /api/staff/${req.params.id}`,
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked non-Admin attempt to remove staff member.",
+      });
       res.status(403).json({ error: "Access denied. Only Admins can remove staff members." });
       return;
     }
@@ -596,6 +969,17 @@ async function startServer() {
       res.status(404).json({ error: "Staff member not found." });
       return;
     }
+    auditLogStore.record({
+      category: "directory",
+      action: "STAFF_REMOVED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `Staff #${id}`,
+      source: "ui-api",
+      status: "success",
+      details: "Removed staff member from hospital directory.",
+    });
     res.json({ deleted: true });
   });
 
@@ -623,11 +1007,33 @@ async function startServer() {
       res.status(400).json({ error: result.error });
       return;
     }
+    auditLogStore.record({
+      category: "appointment",
+      action: "APPOINTMENT_BOOKED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `Appointment #${result.appointment?.id ?? "?"} (${result.appointment?.patientName ?? ""})`,
+      source: "ui-api",
+      status: "success",
+      details: `Booked with ${result.appointment?.doctorName} on ${result.appointment?.appointmentDate} ${result.appointment?.appointmentTime}.`,
+    });
     res.status(201).json({ appointment: result.appointment });
   });
 
   app.patch("/api/appointments/:id", requireAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.auth!.role === "patient") {
+      auditLogStore.record({
+        category: "appointment",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: `PATCH /api/appointments/${req.params.id}`,
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked Patient-role attempt to modify appointment status.",
+      });
       res.status(403).json({ error: "Access denied." });
       return;
     }
@@ -642,11 +1048,33 @@ async function startServer() {
       res.status(404).json({ error: "Appointment not found." });
       return;
     }
+    auditLogStore.record({
+      category: "appointment",
+      action: "APPOINTMENT_STATUS_UPDATED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `Appointment #${updated.id} (${updated.patientName})`,
+      source: "ui-api",
+      status: "success",
+      details: `Updated status to ${updated.status}.`,
+    });
     res.json({ appointment: updated });
   });
 
   app.delete("/api/appointments/:id", requireAuth, (req: AuthenticatedRequest, res: Response) => {
     if (req.auth!.role === "patient") {
+      auditLogStore.record({
+        category: "appointment",
+        action: "ACCESS_DENIED",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: `DELETE /api/appointments/${req.params.id}`,
+        source: "ui-api",
+        status: "denied",
+        details: "Blocked Patient-role attempt to delete appointment.",
+      });
       res.status(403).json({ error: "Access denied." });
       return;
     }
@@ -655,6 +1083,17 @@ async function startServer() {
       res.status(404).json({ error: "Appointment not found." });
       return;
     }
+    auditLogStore.record({
+      category: "appointment",
+      action: "APPOINTMENT_DELETED",
+      actorName: req.auth!.name,
+      actorEmail: req.auth!.email,
+      actorRole: req.auth!.role,
+      target: `Appointment #${id}`,
+      source: "ui-api",
+      status: "success",
+      details: "Deleted appointment record.",
+    });
     res.json({ deleted: true });
   });
 
@@ -683,11 +1122,34 @@ async function startServer() {
         role,
         userId: req.auth!.userId,
         userName: req.auth!.name,
+        userEmail: req.auth!.email,
         history,
+      });
+      auditLogStore.record({
+        category: "ai",
+        action: "AI_ASSISTANT_QUERY",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: "CarePoint AI",
+        source: "ai-assistant",
+        status: "success",
+        details: `Processed prompt (${result.actions.length} tool action(s) executed).`,
       });
       res.json(result);
     } catch (error) {
       const errMsg = error instanceof Error ? error.message : "Failed to reach AI assistant.";
+      auditLogStore.record({
+        category: "ai",
+        action: "AI_ASSISTANT_ERROR",
+        actorName: req.auth!.name,
+        actorEmail: req.auth!.email,
+        actorRole: req.auth!.role,
+        target: "CarePoint AI",
+        source: "ai-assistant",
+        status: "error",
+        details: errMsg.slice(0, 180),
+      });
       const status =
         errMsg.includes("GEMINI_API_KEY") || errMsg.includes("API_KEY_INVALID") || errMsg.includes("PERMISSION_DENIED")
           ? 503

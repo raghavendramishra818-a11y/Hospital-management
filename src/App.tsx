@@ -5,6 +5,8 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  PlayCircle,
+  ScrollText,
   Search,
   ShieldCheck,
   Stethoscope,
@@ -14,15 +16,19 @@ import {
 } from "lucide-react";
 import { AIAssistantPanel } from "./components/AIAssistantPanel";
 import { AppointmentsView } from "./components/AppointmentsView";
+import { AuditLogsView } from "./components/AuditLogsView";
 import { AuthGate } from "./components/AuthGate";
 import { DashboardView } from "./components/DashboardView";
 import { DirectoryView } from "./components/DirectoryView";
+import { GlobalSearchModal } from "./components/GlobalSearchModal";
+import { IntroVideoModal } from "./components/IntroVideoModal";
 import { PatientsView } from "./components/PatientsView";
 import { UsersView } from "./components/UsersView";
 import type {
   AIAction,
   AIChatMessage,
   Appointment,
+  AuditLogEntry,
   AuthUser,
   Doctor,
   HMSStatePayload,
@@ -60,11 +66,15 @@ export default function App() {
 
   const [hmsState, setHmsState] = useState<HMSStatePayload>(EMPTY_STATE);
   const [adminUsers, setAdminUsers] = useState<AuthUser[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditLogsLoading, setAuditLogsLoading] = useState(false);
   const [loadingState, setLoadingState] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(true);
+  const [introOpen, setIntroOpen] = useState(false);
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [chatMessages, setChatMessages] = useState<AIChatMessage[]>([]);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
@@ -74,13 +84,37 @@ export default function App() {
     setAuthUser(null);
     setHmsState(EMPTY_STATE);
     setAdminUsers([]);
+    setAuditLogs([]);
     setChatMessages([]);
     setAiError(null);
     setBannerError(null);
     setActiveScreen("dashboard");
     setSearchQuery("");
     setSelectedPatientId(null);
+    setGlobalSearchOpen(false);
   }, []);
+
+  const fetchAuditLogs = useCallback(
+    async (token: string) => {
+      try {
+        setAuditLogsLoading(true);
+        const res = await fetch("/api/admin/audit-logs", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401) {
+          handleSignOut();
+          return;
+        }
+        if (res.ok) {
+          const data = (await res.json()) as { logs: AuditLogEntry[] };
+          setAuditLogs(data.logs);
+        }
+      } finally {
+        setAuditLogsLoading(false);
+      }
+    },
+    [handleSignOut]
+  );
 
   const fetchHMSState = useCallback(
     async (token: string, role: UserRole) => {
@@ -102,9 +136,12 @@ export default function App() {
         setBannerError(null);
 
         if (role === "admin") {
-          const usersRes = await fetch("/api/admin/users", {
-            headers: { Authorization: `Bearer ${token}` },
-          });
+          const [usersRes] = await Promise.all([
+            fetch("/api/admin/users", {
+              headers: { Authorization: `Bearer ${token}` },
+            }),
+            fetchAuditLogs(token),
+          ]);
           if (usersRes.ok) {
             const usersData = (await usersRes.json()) as { users: AuthUser[] };
             setAdminUsers(usersData.users);
@@ -116,7 +153,7 @@ export default function App() {
         setLoadingState(false);
       }
     },
-    [handleSignOut]
+    [fetchAuditLogs, handleSignOut]
   );
 
   useEffect(() => {
@@ -124,6 +161,34 @@ export default function App() {
       void fetchHMSState(authToken, authUser.role);
     }
   }, [authToken, authUser, fetchHMSState]);
+
+  useEffect(() => {
+    if (!authToken || !authUser) return;
+
+    const handleGlobalShortcut = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setGlobalSearchOpen((prev) => !prev);
+        return;
+      }
+      if (e.key === "/") {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName?.toLowerCase();
+        const isTyping =
+          tag === "input" ||
+          tag === "textarea" ||
+          tag === "select" ||
+          target?.isContentEditable;
+        if (!isTyping) {
+          e.preventDefault();
+          setGlobalSearchOpen(true);
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleGlobalShortcut);
+    return () => window.removeEventListener("keydown", handleGlobalShortcut);
+  }, [authToken, authUser]);
 
   if (!authToken || !authUser) {
     return (
@@ -148,6 +213,9 @@ export default function App() {
     setActiveScreen(screen);
     setSearchQuery(nextSearch);
     setMobileNavOpen(false);
+    if (screen === "audit-logs" && role === "admin" && authToken) {
+      void fetchAuditLogs(authToken);
+    }
   };
 
   const handleSendAI = async (text: string) => {
@@ -262,7 +330,10 @@ export default function App() {
     { id: "staff", label: "Staff", icon: UserCheck },
     { id: "appointments", label: "Appointments", icon: Calendar },
     ...(role === "admin"
-      ? [{ id: "users" as ScreenId, label: "Users", icon: ShieldCheck }]
+      ? [
+          { id: "users" as ScreenId, label: "Users", icon: ShieldCheck },
+          { id: "audit-logs" as ScreenId, label: "Audit Logs", icon: ScrollText },
+        ]
       : []),
   ];
 
@@ -336,9 +407,30 @@ export default function App() {
           >
             Appointments
           </button>
+          {role === "admin" && (
+            <button
+              type="button"
+              onClick={() => handleNavigate("audit-logs")}
+              className={`whitespace-nowrap shrink-0 transition-colors hover:text-slate-950 ${
+                activeScreen === "audit-logs"
+                  ? "text-slate-950 underline underline-offset-8 decoration-teal-700"
+                  : ""
+              }`}
+            >
+              Audit Logs
+            </button>
+          )}
         </nav>
 
-        <div className="flex items-center shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIntroOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <PlayCircle className="h-3.5 w-3.5 text-teal-700" />
+            <span>Intro Video</span>
+          </button>
           <button
             type="button"
             onClick={() => setAiOpen((prev) => !prev)}
@@ -419,15 +511,47 @@ export default function App() {
               </button>
             </div>
 
-            <div className="relative w-full sm:w-72">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={`Filter ${activeScreen}...`}
-                className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none"
-              />
+            <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => setGlobalSearchOpen(true)}
+                className="inline-flex flex-1 sm:flex-initial items-center justify-between gap-4 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-500 transition-colors hover:border-teal-600/50 hover:text-slate-800 whitespace-nowrap"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Search className="h-3.5 w-3.5 text-teal-700 shrink-0" />
+                  <span>
+                    {role === "patient"
+                      ? "Global search (doctors, staff, visits)..."
+                      : "Global search (patients, staff, doctors)..."}
+                  </span>
+                </span>
+                <kbd className="hidden md:inline-block rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-slate-500">
+                  Ctrl K
+                </kbd>
+              </button>
+
+              {activeScreen !== "dashboard" && (
+                <div className="relative w-full sm:w-52">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder={`Filter ${activeScreen}...`}
+                    className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-7 text-xs text-slate-900 placeholder:text-slate-400 focus:border-teal-600 focus:outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      aria-label="Clear filter"
+                      onClick={() => setSearchQuery("")}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -532,6 +656,16 @@ export default function App() {
                   onDeleteUser={(id) => apiMutate(`/api/admin/users/${id}`, "DELETE")}
                 />
               )}
+
+              {activeScreen === "audit-logs" && role === "admin" && (
+                <AuditLogsView
+                  role={role}
+                  logs={auditLogs}
+                  searchQuery={searchQuery}
+                  loading={auditLogsLoading}
+                  onRefresh={() => fetchAuditLogs(authToken)}
+                />
+              )}
             </>
           )}
         </main>
@@ -551,6 +685,25 @@ export default function App() {
           }}
         />
       </div>
+      <IntroVideoModal open={introOpen} onClose={() => setIntroOpen(false)} />
+      <GlobalSearchModal
+        open={globalSearchOpen}
+        onClose={() => setGlobalSearchOpen(false)}
+        role={role}
+        data={hmsState}
+        adminUsers={adminUsers}
+        auditLogs={auditLogs}
+        onSelectResult={({ screen, searchQuery: nextQuery, patientId }) => {
+          if (typeof patientId === "number") {
+            setSelectedPatientId(patientId);
+          }
+          handleNavigate(screen, nextQuery ?? "");
+        }}
+        onBookWithDoctor={(docName) => {
+          setPreselectedDoctorName(docName);
+          handleNavigate("appointments");
+        }}
+      />
     </div>
   );
 }

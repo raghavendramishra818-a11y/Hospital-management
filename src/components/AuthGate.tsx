@@ -4,12 +4,14 @@ import {
   EyeOff,
   KeyRound,
   Mail,
+  PlayCircle,
   Stethoscope,
   User,
   UserCog,
 } from "lucide-react";
 import type { AuthUser, BootstrapStatus, UserRole } from "../types/hms";
 import { EmailOTP, type EmailOTPChallenge } from "./EmailOTP";
+import { IntroVideoModal } from "./IntroVideoModal";
 
 interface AuthGateProps {
   onAuthenticated: (token: string, user: AuthUser) => void;
@@ -57,6 +59,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+  const [introOpen, setIntroOpen] = useState(false);
 
   const loadBootstrapStatus = async () => {
     try {
@@ -269,9 +272,19 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
         <span className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
           CarePoint
         </span>
-        <span className="text-xs text-slate-500 whitespace-nowrap shrink-0">
-          Encrypted Clinical Access Portal
-        </span>
+        <div className="flex items-center gap-4 shrink-0">
+          <span className="hidden sm:inline text-xs text-slate-500 whitespace-nowrap">
+            Encrypted Clinical Access Portal
+          </span>
+          <button
+            type="button"
+            onClick={() => setIntroOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50/70 px-3 py-1.5 text-xs font-medium text-teal-800 transition-colors hover:bg-teal-100 whitespace-nowrap shrink-0"
+          >
+            <PlayCircle className="h-3.5 w-3.5" />
+            <span>Intro AI Video</span>
+          </button>
+        </div>
       </header>
 
       <main className="mx-auto flex w-full max-w-5xl flex-1 items-center px-6 py-10">
@@ -307,13 +320,23 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
               </div>
             </div>
 
-            <div className="mt-8 border-t border-slate-100 pt-4 text-xs text-slate-500">
-              Email delivery status:{" "}
-              <span className="font-medium text-slate-800">
-                {bootstrap.smtpConfigured
-                  ? "SMTP email delivery active"
-                  : "Preview mode (configure SMTP_HOST, SMTP_USER, SMTP_PASS in Settings > Secrets for live email)"}
-              </span>
+            <div className="mt-8 space-y-3 border-t border-slate-100 pt-4 text-xs text-slate-500">
+              <div>
+                Email delivery status:{" "}
+                <span className="font-medium text-slate-800">
+                  {bootstrap.smtpConfigured
+                    ? "SMTP email delivery active"
+                    : "Preview mode (configure SMTP_HOST, SMTP_USER, SMTP_PASS in Settings > Secrets for live email)"}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIntroOpen(true)}
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-800 transition-colors hover:bg-slate-100"
+              >
+                <PlayCircle className="h-4 w-4 text-teal-700" />
+                <span>Watch Introductory AI Video (All Features & Options)</span>
+              </button>
             </div>
           </section>
 
@@ -483,6 +506,7 @@ export function AuthGate({ onAuthenticated }: AuthGateProps) {
           </section>
         </div>
       </main>
+      <IntroVideoModal open={introOpen} onClose={() => setIntroOpen(false)} />
     </div>
   );
 }

@@ -1,6 +1,38 @@
 import { useEffect, useState } from "react";
-import { Lock, Pencil, Plus, Trash2, X } from "lucide-react";
-import type { Appointment, Doctor, Patient, ScreenId, UserRole } from "../types/hms";
+import { Activity, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
+import {
+  CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import type {
+  Appointment,
+  Doctor,
+  Patient,
+  ScreenId,
+  UserRole,
+  VitalReading,
+} from "../types/hms";
+
+function fallbackParseVitals(vitalsText: string): VitalReading[] {
+  const bpMatch = vitalsText.match(/bp\s*[:=]?\s*(\d{2,3})\s*\/\s*(\d{2,3})/i);
+  const pulseMatch = vitalsText.match(/(?:pulse|hr|heart\s*rate)\s*[:=]?\s*(\d{2,3})/i);
+  return [
+    {
+      recordedAt: new Date().toISOString(),
+      label: "Latest",
+      systolic: bpMatch ? Number(bpMatch[1]) : 120,
+      diastolic: bpMatch ? Number(bpMatch[2]) : 80,
+      pulse: pulseMatch ? Number(pulseMatch[1]) : 74,
+      raw: vitalsText,
+    },
+  ];
+}
 
 interface PatientsViewProps {
   role: UserRole;
@@ -158,6 +190,12 @@ export function PatientsView({
   const patientAppts = selectedPatient
     ? appointments.filter((a) => a.patientId === selectedPatient.id)
     : [];
+  const vitalsSeries: VitalReading[] = selectedPatient
+    ? selectedPatient.vitalsHistory && selectedPatient.vitalsHistory.length > 0
+      ? selectedPatient.vitalsHistory
+      : fallbackParseVitals(selectedPatient.vitals)
+    : [];
+  const latestReading = vitalsSeries[vitalsSeries.length - 1];
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -445,6 +483,101 @@ export function PatientsView({
                   <div className="border-b border-slate-100 pb-3">
                     <dt className="text-slate-400">Latest Vitals</dt>
                     <dd className="mt-0.5 font-mono-tabular text-slate-900">{selectedPatient.vitals}</dd>
+                  </div>
+                  <div className="border-b border-slate-100 pb-4">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <dt className="inline-flex items-center gap-1.5 font-medium text-slate-700">
+                        <Activity className="h-3.5 w-3.5 text-teal-700" />
+                        <span>Blood Pressure &amp; Pulse Trend</span>
+                      </dt>
+                      {latestReading && (
+                        <span className="font-mono-tabular text-[11px] text-slate-500">
+                          {latestReading.systolic}/{latestReading.diastolic} mmHg · {latestReading.pulse} bpm ({vitalsSeries.length} pts)
+                        </span>
+                      )}
+                    </div>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/60 p-3">
+                      <div className="h-52 w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <LineChart
+                            data={vitalsSeries}
+                            margin={{ top: 8, right: 10, left: 0, bottom: 2 }}
+                          >
+                            <CartesianGrid
+                              strokeDasharray="3 3"
+                              stroke="#e2e8f0"
+                              vertical={false}
+                            />
+                            <XAxis
+                              dataKey="label"
+                              tick={{ fontSize: 10, fill: "#64748b" }}
+                              tickLine={false}
+                              axisLine={{ stroke: "#cbd5e1" }}
+                            />
+                            <YAxis
+                              width={32}
+                              tick={{ fontSize: 10, fill: "#64748b" }}
+                              tickLine={false}
+                              axisLine={false}
+                              domain={["dataMin - 10", "dataMax + 10"]}
+                            />
+                            <Tooltip
+                              contentStyle={{
+                                backgroundColor: "#ffffff",
+                                borderColor: "#e2e8f0",
+                                borderRadius: "8px",
+                                fontSize: "11px",
+                                boxShadow: "0 4px 12px rgba(15, 23, 42, 0.08)",
+                              }}
+                              labelStyle={{
+                                fontWeight: 600,
+                                color: "#0f172a",
+                                marginBottom: "4px",
+                              }}
+                              formatter={(value, name) => {
+                                if (name === "Pulse (bpm)") {
+                                  return [`${value} bpm`, name];
+                                }
+                                return [`${value} mmHg`, name];
+                              }}
+                            />
+                            <Legend
+                              wrapperStyle={{ fontSize: "11px", paddingTop: "4px" }}
+                              iconType="circle"
+                              iconSize={7}
+                            />
+                            <Line
+                              type="monotone"
+                              dataKey="systolic"
+                              name="Systolic BP"
+                              stroke="#0f766e"
+                              strokeWidth={2}
+                              dot={{ r: 3, fill: "#0f766e" }}
+                              activeDot={{ r: 5 }}
+                            />
+                            <Line
+                              type="monotone"
+                              dataKey="diastolic"
+                              name="Diastolic BP"
+                              stroke="#0284c7"
+                              strokeWidth={2}
+                              strokeDasharray="4 3"
+                              dot={{ r: 3, fill: "#0284c7" }}
+                              activeDot={{ r: 5 }}
+                            />
+                            <Line
+                              type="monotone"
+                              dataKey="pulse"
+                              name="Pulse (bpm)"
+                              stroke="#e11d48"
+                              strokeWidth={2}
+                              dot={{ r: 3, fill: "#e11d48" }}
+                              activeDot={{ r: 5 }}
+                            />
+                          </LineChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
                   </div>
                   <div className="border-b border-slate-100 pb-3">
                     <dt className="text-slate-400">Active Medications</dt>

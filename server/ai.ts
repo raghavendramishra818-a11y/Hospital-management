@@ -6,6 +6,7 @@ import {
   Type,
 } from "@google/genai";
 import type { AIAction, ScreenId, UserRole } from "../src/types/hms.ts";
+import { auditLogStore } from "./auditLog.ts";
 import { hmsStore } from "./store.ts";
 
 let aiClient: GoogleGenAI | null = null;
@@ -40,7 +41,7 @@ const navigateToDeclaration: FunctionDeclaration = {
       screen: {
         type: Type.STRING,
         description:
-          "Target screen name: 'dashboard', 'patients', 'doctors', 'staff', or 'appointments'.",
+          "Target screen name: 'dashboard', 'patients', 'doctors', 'staff', 'appointments', or (Admin only) 'users' / 'audit-logs'.",
       },
       search_query: {
         type: Type.STRING,
@@ -247,13 +248,13 @@ function getToolsForRole(role: UserRole): FunctionDeclaration[] {
 function executeToolCall(
   name: string,
   args: Record<string, unknown>,
-  role: UserRole,
-  userId: number,
+  actor: { role: UserRole; userId: number; userName: string; userEmail?: string },
   actions: AIAction[]
 ): Record<string, unknown> {
+  const { role, userId, userName, userEmail } = actor;
   const validScreens: ScreenId[] =
     role === "admin"
-      ? ["dashboard", "patients", "doctors", "staff", "appointments", "users"]
+      ? ["dashboard", "patients", "doctors", "staff", "appointments", "users", "audit-logs"]
       : ["dashboard", "patients", "doctors", "staff", "appointments"];
 
   switch (name) {
@@ -266,6 +267,17 @@ function executeToolCall(
         return { error: `Invalid screen '${requested}'.` };
       }
       if (role === "patient" && requested === "patients") {
+        auditLogStore.record({
+          category: "ai",
+          action: "ACCESS_DENIED",
+          actorName: userName,
+          actorEmail: userEmail,
+          actorRole: role,
+          target: "Patients Screen",
+          source: "ai-assistant",
+          status: "denied",
+          details: "Blocked Patient-role AI navigation attempt to private patient clinical records.",
+        });
         return {
           error:
             "Patient Mode restricts browsing other patients' private clinical files. Use 'doctors', 'staff', 'appointments', or 'dashboard' instead.",
@@ -317,6 +329,17 @@ function executeToolCall(
         ownerUserId: role === "patient" ? userId : undefined,
       });
       if (res.error) return { error: res.error };
+      auditLogStore.record({
+        category: "appointment",
+        action: "APPOINTMENT_BOOKED",
+        actorName: userName,
+        actorEmail: userEmail,
+        actorRole: role,
+        target: `Appointment #${res.appointment?.id ?? "?"} (${res.appointment?.patientName ?? ""})`,
+        source: "ai-assistant",
+        status: "success",
+        details: `Scheduled with ${res.appointment?.doctorName} on ${res.appointment?.appointmentDate} ${res.appointment?.appointmentTime}.`,
+      });
       actions.push({ type: "mutate", label: `Scheduled appointment for ${res.appointment?.patientName}` });
       actions.push({
         type: "navigate",
@@ -329,6 +352,17 @@ function executeToolCall(
 
     case "get_all_patient_info": {
       if (role === "patient") {
+        auditLogStore.record({
+          category: "patient",
+          action: "ACCESS_DENIED",
+          actorName: userName,
+          actorEmail: userEmail,
+          actorRole: role,
+          target: "Patient Dossiers",
+          source: "ai-assistant",
+          status: "denied",
+          details: "Blocked Patient-role AI query for clinical patient records.",
+        });
         return {
           error:
             "Access Denied: Patient Mode cannot access other patients' private clinical records. Switch to Doctor or Admin Mode.",
@@ -336,6 +370,17 @@ function executeToolCall(
       }
       const query = typeof args.patient_query === "string" ? args.patient_query : "";
       const records = hmsStore.getPatientsDetailed(query);
+      auditLogStore.record({
+        category: "patient",
+        action: "PATIENT_DOSSIERS_ACCESSED",
+        actorName: userName,
+        actorEmail: userEmail,
+        actorRole: role,
+        target: query ? `Patients matching '${query}'` : "All Patient Dossiers",
+        source: "ai-assistant",
+        status: "success",
+        details: `Retrieved ${records.length} decrypted clinical record(s) via AI assistant.`,
+      });
       actions.push({
         type: "navigate",
         screen: "patients",
@@ -351,6 +396,17 @@ function executeToolCall(
 
     case "update_patient_care": {
       if (role === "patient") {
+        auditLogStore.record({
+          category: "patient",
+          action: "ACCESS_DENIED",
+          actorName: userName,
+          actorEmail: userEmail,
+          actorRole: role,
+          target: String(args.patient_name ?? "Patient"),
+          source: "ai-assistant",
+          status: "denied",
+          details: "Blocked Patient-role AI attempt to modify clinical care record.",
+        });
         return { error: "Access Denied: Only Doctors or Admins can update patient care records." };
       }
       const patientName = String(args.patient_name ?? "");
@@ -372,6 +428,17 @@ function executeToolCall(
         }
       );
       if (!updated) return { error: `Patient '${patientName}' not found.` };
+      auditLogStore.record({
+        category: "patient",
+        action: "PATIENT_CARE_UPDATED",
+        actorName: userName,
+        actorEmail: userEmail,
+        actorRole: role,
+        target: `Patient #${updated.id} (${updated.name})`,
+        source: "ai-assistant",
+        status: "success",
+        details: `Updated clinical record fields (${Object.keys(args).filter((k) => k !== "patient_name" && args[k] !== undefined).join(", ") || "care info"}).`,
+      });
       actions.push({ type: "mutate", label: `Updated care record for ${updated.name}` });
       actions.push({
         type: "navigate",
@@ -385,6 +452,17 @@ function executeToolCall(
 
     case "add_patient": {
       if (role === "patient") {
+        auditLogStore.record({
+          category: "patient",
+          action: "ACCESS_DENIED",
+          actorName: userName,
+          actorEmail: userEmail,
+          actorRole: role,
+          target: String(args.name ?? "New Patient"),
+          source: "ai-assistant",
+          status: "denied",
+          details: "Blocked Patient-role AI attempt to register clinical patient.",
+        });
         return { error: "Access Denied: Only Doctors or Admins can register clinical patients." };
       }
       const created = hmsStore.addPatient({
@@ -406,6 +484,17 @@ function executeToolCall(
             ? (args.admission_status as "Inpatient" | "Outpatient" | "Observation" | "Discharged")
             : undefined,
       });
+      auditLogStore.record({
+        category: "patient",
+        action: "PATIENT_CREATED",
+        actorName: userName,
+        actorEmail: userEmail,
+        actorRole: role,
+        target: `Patient #${created.id} (${created.name})`,
+        source: "ai-assistant",
+        status: "success",
+        details: `Registered new ${created.admissionStatus} record in ${created.ward}.`,
+      });
       actions.push({ type: "mutate", label: `Registered patient ${created.name}` });
       actions.push({
         type: "navigate",
@@ -419,6 +508,17 @@ function executeToolCall(
 
     case "update_appointment_status": {
       if (role === "patient") {
+        auditLogStore.record({
+          category: "appointment",
+          action: "ACCESS_DENIED",
+          actorName: userName,
+          actorEmail: userEmail,
+          actorRole: role,
+          target: `Appointment #${String(args.appointment_id ?? args.patient_name ?? "")}`,
+          source: "ai-assistant",
+          status: "denied",
+          details: "Blocked Patient-role AI attempt to modify appointment status.",
+        });
         return { error: "Access Denied: Only Doctors or Admins can modify appointment status." };
       }
       const updated = hmsStore.updateAppointmentStatus(
@@ -429,6 +529,17 @@ function executeToolCall(
         String(args.status ?? "Scheduled") as "Scheduled" | "Completed" | "Cancelled"
       );
       if (!updated) return { error: "Appointment not found." };
+      auditLogStore.record({
+        category: "appointment",
+        action: "APPOINTMENT_STATUS_UPDATED",
+        actorName: userName,
+        actorEmail: userEmail,
+        actorRole: role,
+        target: `Appointment #${updated.id} (${updated.patientName})`,
+        source: "ai-assistant",
+        status: "success",
+        details: `Status updated to ${updated.status}.`,
+      });
       actions.push({ type: "mutate", label: `Marked appointment #${updated.id} as ${updated.status}` });
       actions.push({
         type: "navigate",
@@ -441,6 +552,17 @@ function executeToolCall(
 
     case "add_doctor": {
       if (role !== "admin") {
+        auditLogStore.record({
+          category: "directory",
+          action: "ACCESS_DENIED",
+          actorName: userName,
+          actorEmail: userEmail,
+          actorRole: role,
+          target: String(args.name ?? "Doctor"),
+          source: "ai-assistant",
+          status: "denied",
+          details: "Blocked non-Admin AI attempt to add a doctor.",
+        });
         return { error: "Access Denied: Only Admins can add new doctors to the hospital directory." };
       }
       const doc = hmsStore.addDoctor({
@@ -451,6 +573,17 @@ function executeToolCall(
         shift: (typeof args.shift === "string" ? args.shift : "Morning") as "Morning" | "Evening" | "Night",
         phone: typeof args.phone === "string" ? args.phone : "",
         room: typeof args.room === "string" ? args.room : "OPD-105",
+      });
+      auditLogStore.record({
+        category: "directory",
+        action: "DOCTOR_ADDED",
+        actorName: userName,
+        actorEmail: userEmail,
+        actorRole: role,
+        target: `Doctor #${doc.id} (${doc.name})`,
+        source: "ai-assistant",
+        status: "success",
+        details: `Added ${doc.post} in ${doc.department} (${doc.shift} shift).`,
       });
       actions.push({ type: "mutate", label: `Added ${doc.name}` });
       actions.push({
@@ -464,6 +597,17 @@ function executeToolCall(
 
     case "add_staff_member": {
       if (role !== "admin") {
+        auditLogStore.record({
+          category: "directory",
+          action: "ACCESS_DENIED",
+          actorName: userName,
+          actorEmail: userEmail,
+          actorRole: role,
+          target: String(args.name ?? "Staff"),
+          source: "ai-assistant",
+          status: "denied",
+          details: "Blocked non-Admin AI attempt to add hospital staff.",
+        });
         return { error: "Access Denied: Only Admins can add new hospital staff members." };
       }
       const member = hmsStore.addStaff({
@@ -473,6 +617,17 @@ function executeToolCall(
         shift: (typeof args.shift === "string" ? args.shift : "Morning") as "Morning" | "Evening" | "Night",
         phone: typeof args.phone === "string" ? args.phone : "",
         station: typeof args.station === "string" ? args.station : "Main Desk",
+      });
+      auditLogStore.record({
+        category: "directory",
+        action: "STAFF_ADDED",
+        actorName: userName,
+        actorEmail: userEmail,
+        actorRole: role,
+        target: `Staff #${member.id} (${member.name})`,
+        source: "ai-assistant",
+        status: "success",
+        details: `Added ${member.post} in ${member.department} (${member.shift} shift).`,
       });
       actions.push({ type: "mutate", label: `Added ${member.name} (${member.post})` });
       actions.push({
@@ -494,6 +649,7 @@ export async function runHospitalAssistant(params: {
   role: UserRole;
   userId: number;
   userName: string;
+  userEmail?: string;
   history: { sender: "user" | "assistant"; text: string }[];
 }): Promise<{ reply: string; actions: AIAction[] }> {
   const ai = getAIClient();
@@ -553,8 +709,12 @@ export async function runHospitalAssistant(params: {
       const result = executeToolCall(
         call.name ?? "",
         (call.args as Record<string, unknown>) ?? {},
-        params.role,
-        params.userId,
+        {
+          role: params.role,
+          userId: params.userId,
+          userName: params.userName,
+          userEmail: params.userEmail,
+        },
         actions
       );
       return {

@@ -1,6 +1,13 @@
 export type UserRole = "patient" | "doctor" | "admin";
 
-export type ScreenId = "dashboard" | "patients" | "doctors" | "staff" | "appointments" | "users";
+export type ScreenId =
+  | "dashboard"
+  | "patients"
+  | "doctors"
+  | "staff"
+  | "appointments"
+  | "users"
+  | "audit-logs";
 
 export interface AuthUser {
   id: number;
@@ -17,6 +24,15 @@ export interface BootstrapStatus {
   smtpConfigured: boolean;
 }
 
+export interface VitalReading {
+  recordedAt: string;
+  label: string;
+  systolic: number;
+  diastolic: number;
+  pulse: number;
+  raw?: string;
+}
+
 export interface Patient {
   id: number;
   name: string;
@@ -27,6 +43,7 @@ export interface Patient {
   bloodGroup: string;
   diagnosis: string;
   vitals: string;
+  vitalsHistory?: VitalReading[];
   medications: string;
   careNotes: string;
   assignedDoctorId: number | null;
@@ -101,4 +118,29 @@ export interface AIChatMessage {
   text: string;
   actions?: AIAction[];
   timestamp: string;
+}
+
+export type AuditLogCategory =
+  | "auth"
+  | "patient"
+  | "directory"
+  | "appointment"
+  | "user"
+  | "ai"
+  | "system";
+
+export type AuditLogStatus = "success" | "denied" | "error";
+
+export interface AuditLogEntry {
+  id: number;
+  timestamp: string;
+  category: AuditLogCategory;
+  action: string;
+  actorName: string;
+  actorEmail?: string;
+  actorRole: UserRole | "anonymous" | "system";
+  target: string;
+  source: "ui-api" | "ai-assistant" | "auth-gate";
+  status: AuditLogStatus;
+  details: string;
 }

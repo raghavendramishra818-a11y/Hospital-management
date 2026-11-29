@@ -8,6 +8,7 @@ import type {
   Patient,
   StaffMember,
   UserRole,
+  VitalReading,
 } from "../src/types/hms.ts";
 import { decryptField, encryptField } from "./crypto.ts";
 
@@ -41,27 +42,121 @@ const DATA_DIR = path.resolve(process.cwd(), "data");
 const DATA_FILE = path.resolve(DATA_DIR, "hospital-db.json");
 const USERS_FILE = path.resolve(DATA_DIR, "users-db.json");
 
-function encryptPatientRecord(p: Patient): Patient {
+interface SerializedPatient extends Patient {
+  encryptedVitalsHistory?: string;
+}
+
+function formatVitalLabel(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+function formatVitalTimeLabel(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "Now";
+  const datePart = d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const timePart = d.toLocaleTimeString("en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  return `${datePart} ${timePart}`;
+}
+
+function parseVitalsReading(
+  vitalsText: string,
+  recordedAt: string,
+  labelOverride?: string
+): VitalReading {
+  const bpMatch = vitalsText.match(/bp\s*[:=]?\s*(\d{2,3})\s*\/\s*(\d{2,3})/i);
+  const pulseMatch = vitalsText.match(/(?:pulse|hr|heart\s*rate)\s*[:=]?\s*(\d{2,3})/i);
+  const systolic = bpMatch ? Math.min(250, Math.max(60, Number(bpMatch[1]))) : 120;
+  const diastolic = bpMatch ? Math.min(160, Math.max(40, Number(bpMatch[2]))) : 80;
+  const pulse = pulseMatch ? Math.min(220, Math.max(35, Number(pulseMatch[1]))) : 74;
+
   return {
-    ...p,
+    recordedAt,
+    label: labelOverride ?? formatVitalTimeLabel(recordedAt),
+    systolic,
+    diastolic,
+    pulse,
+    raw: vitalsText,
+  };
+}
+
+function buildBaselineVitalsHistory(
+  vitalsText: string,
+  deltas: Array<{ daysAgo: number; sysDelta: number; diaDelta: number; pulseDelta: number }>
+): VitalReading[] {
+  const nowMs = Date.now();
+  const base = parseVitalsReading(vitalsText, new Date(nowMs).toISOString());
+  return deltas.map((step, idx) => {
+    const ts = new Date(nowMs - step.daysAgo * 86_400_000).toISOString();
+    const isLast = idx === deltas.length - 1;
+    return {
+      recordedAt: ts,
+      label: isLast ? "Latest" : formatVitalLabel(ts),
+      systolic: Math.max(70, base.systolic + step.sysDelta),
+      diastolic: Math.max(45, base.diastolic + step.diaDelta),
+      pulse: Math.max(45, base.pulse + step.pulseDelta),
+      raw: isLast ? vitalsText : undefined,
+    };
+  });
+}
+
+const DEFAULT_TREND_DELTAS = [
+  { daysAgo: 8, sysDelta: 8, diaDelta: 5, pulseDelta: 6 },
+  { daysAgo: 6, sysDelta: 5, diaDelta: 3, pulseDelta: 4 },
+  { daysAgo: 4, sysDelta: 3, diaDelta: 2, pulseDelta: 2 },
+  { daysAgo: 2, sysDelta: 1, diaDelta: 1, pulseDelta: 1 },
+  { daysAgo: 0, sysDelta: 0, diaDelta: 0, pulseDelta: 0 },
+];
+
+function encryptPatientRecord(p: Patient): SerializedPatient {
+  const { vitalsHistory, ...rest } = p;
+  return {
+    ...rest,
     phone: encryptField(p.phone),
     address: encryptField(p.address),
     diagnosis: encryptField(p.diagnosis),
     vitals: encryptField(p.vitals),
     medications: encryptField(p.medications),
     careNotes: encryptField(p.careNotes),
+    encryptedVitalsHistory: encryptField(JSON.stringify(vitalsHistory ?? [])),
   };
 }
 
-function decryptPatientRecord(p: Patient): Patient {
+function decryptPatientRecord(p: SerializedPatient): Patient {
+  const { encryptedVitalsHistory, ...rest } = p;
+  const decryptedVitals = decryptField(rest.vitals);
+  let vitalsHistory: VitalReading[] | undefined = rest.vitalsHistory;
+
+  if (encryptedVitalsHistory) {
+    const decoded = decryptField(encryptedVitalsHistory);
+    try {
+      const parsed = JSON.parse(decoded) as VitalReading[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        vitalsHistory = parsed;
+      }
+    } catch {
+      // Fallback to baseline history derived from current vitals
+    }
+  }
+
+  if (!vitalsHistory || vitalsHistory.length === 0) {
+    vitalsHistory = buildBaselineVitalsHistory(decryptedVitals, DEFAULT_TREND_DELTAS);
+  }
+
   return {
-    ...p,
-    phone: decryptField(p.phone),
-    address: decryptField(p.address),
-    diagnosis: decryptField(p.diagnosis),
-    vitals: decryptField(p.vitals),
-    medications: decryptField(p.medications),
-    careNotes: decryptField(p.careNotes),
+    ...rest,
+    phone: decryptField(rest.phone),
+    address: decryptField(rest.address),
+    diagnosis: decryptField(rest.diagnosis),
+    vitals: decryptedVitals,
+    vitalsHistory,
+    medications: decryptField(rest.medications),
+    careNotes: decryptField(rest.careNotes),
   };
 }
 
@@ -225,6 +320,16 @@ function createInitialData(): StoreData {
         bloodGroup: "O+",
         diagnosis: "Stage 1 Essential Hypertension",
         vitals: "BP 138/88 mmHg, Pulse 76 bpm, SpO2 98%, Temp 98.4°F",
+        vitalsHistory: buildBaselineVitalsHistory(
+          "BP 138/88 mmHg, Pulse 76 bpm, SpO2 98%, Temp 98.4°F",
+          [
+            { daysAgo: 8, sysDelta: 16, diaDelta: 8, pulseDelta: 8 },
+            { daysAgo: 6, sysDelta: 12, diaDelta: 6, pulseDelta: 6 },
+            { daysAgo: 4, sysDelta: 8, diaDelta: 4, pulseDelta: 4 },
+            { daysAgo: 2, sysDelta: 4, diaDelta: 2, pulseDelta: 1 },
+            { daysAgo: 0, sysDelta: 0, diaDelta: 0, pulseDelta: 0 },
+          ]
+        ),
         medications: "Amlodipine 5mg OD, Aspirin 75mg OD",
         careNotes: "Monitor blood pressure twice daily; low-sodium cardiac diet advised.",
         assignedDoctorId: 1,
@@ -242,6 +347,16 @@ function createInitialData(): StoreData {
         bloodGroup: "A+",
         diagnosis: "Acute Viral Pyrexia",
         vitals: "BP 118/76 mmHg, Pulse 88 bpm, SpO2 99%, Temp 100.6°F",
+        vitalsHistory: buildBaselineVitalsHistory(
+          "BP 118/76 mmHg, Pulse 88 bpm, SpO2 99%, Temp 100.6°F",
+          [
+            { daysAgo: 8, sysDelta: -4, diaDelta: -2, pulseDelta: 14 },
+            { daysAgo: 6, sysDelta: -2, diaDelta: -2, pulseDelta: 10 },
+            { daysAgo: 4, sysDelta: 0, diaDelta: 0, pulseDelta: 6 },
+            { daysAgo: 2, sysDelta: 2, diaDelta: 1, pulseDelta: 3 },
+            { daysAgo: 0, sysDelta: 0, diaDelta: 0, pulseDelta: 0 },
+          ]
+        ),
         medications: "Paracetamol 650mg TID, Oral Rehydration Therapy",
         careNotes: "Hydration chart active. CBC and dengue antigen panel negative.",
         assignedDoctorId: 2,
@@ -259,6 +374,16 @@ function createInitialData(): StoreData {
         bloodGroup: "B+",
         diagnosis: "Post-Op Right Knee Arthroscopy",
         vitals: "BP 126/82 mmHg, Pulse 72 bpm, SpO2 98%, Temp 98.6°F",
+        vitalsHistory: buildBaselineVitalsHistory(
+          "BP 126/82 mmHg, Pulse 72 bpm, SpO2 98%, Temp 98.6°F",
+          [
+            { daysAgo: 8, sysDelta: 12, diaDelta: 6, pulseDelta: 12 },
+            { daysAgo: 6, sysDelta: 8, diaDelta: 4, pulseDelta: 8 },
+            { daysAgo: 4, sysDelta: 4, diaDelta: 2, pulseDelta: 4 },
+            { daysAgo: 2, sysDelta: 2, diaDelta: 1, pulseDelta: 2 },
+            { daysAgo: 0, sysDelta: 0, diaDelta: 0, pulseDelta: 0 },
+          ]
+        ),
         medications: "Cefuroxime 500mg BD, Etoricoxib 90mg OD, Pantoprazole 40mg OD",
         careNotes: "Physiotherapy passive flexion started. Surgical dressing dry and intact.",
         assignedDoctorId: 3,
@@ -276,6 +401,16 @@ function createInitialData(): StoreData {
         bloodGroup: "AB-",
         diagnosis: "Mild Bronchial Asthma Exacerbation",
         vitals: "BP 114/74 mmHg, Pulse 84 bpm, SpO2 97%, Temp 98.2°F",
+        vitalsHistory: buildBaselineVitalsHistory(
+          "BP 114/74 mmHg, Pulse 84 bpm, SpO2 97%, Temp 98.2°F",
+          [
+            { daysAgo: 8, sysDelta: 6, diaDelta: 4, pulseDelta: 16 },
+            { daysAgo: 6, sysDelta: 4, diaDelta: 3, pulseDelta: 12 },
+            { daysAgo: 4, sysDelta: 2, diaDelta: 2, pulseDelta: 8 },
+            { daysAgo: 2, sysDelta: 1, diaDelta: 0, pulseDelta: 4 },
+            { daysAgo: 0, sysDelta: 0, diaDelta: 0, pulseDelta: 0 },
+          ]
+        ),
         medications: "Budesonide/Formoterol Inhaler 200mcg BD, Montelukast 10mg HS",
         careNotes: "Peak flow improving post nebulization. Cleared for evening review.",
         assignedDoctorId: 2,
@@ -293,6 +428,16 @@ function createInitialData(): StoreData {
         bloodGroup: "O-",
         diagnosis: "Acute Tonsillitis",
         vitals: "BP 102/66 mmHg, Pulse 94 bpm, SpO2 99%, Temp 99.8°F",
+        vitalsHistory: buildBaselineVitalsHistory(
+          "BP 102/66 mmHg, Pulse 94 bpm, SpO2 99%, Temp 99.8°F",
+          [
+            { daysAgo: 8, sysDelta: 2, diaDelta: 2, pulseDelta: 10 },
+            { daysAgo: 6, sysDelta: 1, diaDelta: 1, pulseDelta: 8 },
+            { daysAgo: 4, sysDelta: 0, diaDelta: 0, pulseDelta: 5 },
+            { daysAgo: 2, sysDelta: 0, diaDelta: 0, pulseDelta: 2 },
+            { daysAgo: 0, sysDelta: 0, diaDelta: 0, pulseDelta: 0 },
+          ]
+        ),
         medications: "Amoxicillin-Clavulanate Suspension 228.5mg BD, Warm saline gargles",
         careNotes: "Parents counseled on completing 5-day antibiotic course.",
         assignedDoctorId: 4,
@@ -310,6 +455,16 @@ function createInitialData(): StoreData {
         bloodGroup: "B-",
         diagnosis: "Chronic Migraine with Aura",
         vitals: "BP 122/78 mmHg, Pulse 70 bpm, SpO2 99%, Temp 98.4°F",
+        vitalsHistory: buildBaselineVitalsHistory(
+          "BP 122/78 mmHg, Pulse 70 bpm, SpO2 99%, Temp 98.4°F",
+          [
+            { daysAgo: 8, sysDelta: 10, diaDelta: 6, pulseDelta: 9 },
+            { daysAgo: 6, sysDelta: 6, diaDelta: 4, pulseDelta: 6 },
+            { daysAgo: 4, sysDelta: 4, diaDelta: 2, pulseDelta: 4 },
+            { daysAgo: 2, sysDelta: 2, diaDelta: 1, pulseDelta: 2 },
+            { daysAgo: 0, sysDelta: 0, diaDelta: 0, pulseDelta: 0 },
+          ]
+        ),
         medications: "Sumatriptan 50mg PRN, Propranolol 40mg OD",
         careNotes: "MRI brain normal. Headache diary review scheduled in 2 weeks.",
         assignedDoctorId: 5,
@@ -648,6 +803,8 @@ class HMSStore {
       if (doc) doctorId = doc.id;
     }
 
+    const nowIso = new Date().toISOString();
+    const vitalsStr = (input.vitals ?? "BP 120/80 mmHg, Pulse 74 bpm").trim();
     const newPatient: Patient = {
       id: this.data.nextPatientId++,
       name: input.name.trim(),
@@ -657,13 +814,14 @@ class HMSStore {
       address: (input.address ?? "").trim(),
       bloodGroup: (input.bloodGroup ?? "O+").trim(),
       diagnosis: (input.diagnosis ?? "Pending evaluation").trim(),
-      vitals: (input.vitals ?? "BP 120/80 mmHg, Pulse 74 bpm").trim(),
+      vitals: vitalsStr,
+      vitalsHistory: [parseVitalsReading(vitalsStr, nowIso)],
       medications: (input.medications ?? "None prescribed").trim(),
       careNotes: (input.careNotes ?? "Initial intake completed.").trim(),
       assignedDoctorId: doctorId,
       ward: (input.ward ?? "OPD Intake").trim(),
       admissionStatus: input.admissionStatus ?? "Outpatient",
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     };
     this.data.patients.unshift(newPatient);
     this.persist();
@@ -703,7 +861,16 @@ class HMSStore {
     }
 
     if (updates.diagnosis !== undefined && updates.diagnosis.trim()) patient.diagnosis = updates.diagnosis.trim();
-    if (updates.vitals !== undefined && updates.vitals.trim()) patient.vitals = updates.vitals.trim();
+    if (updates.vitals !== undefined && updates.vitals.trim()) {
+      const nextVitals = updates.vitals.trim();
+      const changed = nextVitals !== patient.vitals;
+      patient.vitals = nextVitals;
+      if (changed || !patient.vitalsHistory || patient.vitalsHistory.length === 0) {
+        const reading = parseVitalsReading(nextVitals, new Date().toISOString());
+        const existing = patient.vitalsHistory ?? [];
+        patient.vitalsHistory = [...existing, reading].slice(-24);
+      }
+    }
     if (updates.medications !== undefined && updates.medications.trim()) patient.medications = updates.medications.trim();
     if (updates.careNotes !== undefined && updates.careNotes.trim()) patient.careNotes = updates.careNotes.trim();
     if (updates.bloodGroup !== undefined && updates.bloodGroup.trim()) patient.bloodGroup = updates.bloodGroup.trim();
