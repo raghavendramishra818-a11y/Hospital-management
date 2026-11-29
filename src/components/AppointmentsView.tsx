@@ -205,13 +205,30 @@ export function AppointmentsView({
               <h3 className="font-display text-base font-semibold text-slate-900">
                 Book Doctor Appointment
               </h3>
-              <button
-                type="button"
-                onClick={() => setShowModal(false)}
-                className="rounded-md p-1 text-slate-400 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setForm({
+                      patientName: patients[0]?.name || "Neha Gupta",
+                      doctorId: doctors[0]?.id ? String(doctors[0].id) : "",
+                      appointmentDate: new Date().toISOString().slice(0, 10),
+                      appointmentTime: "11:30",
+                      reason: "Routine Cardiac & Vitals Consultation",
+                    })
+                  }
+                  className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Fill Sample Values
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowModal(false)}
+                  className="rounded-md p-1 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
             <form onSubmit={handleBook} className="mt-4 space-y-3 text-xs">
               <div>

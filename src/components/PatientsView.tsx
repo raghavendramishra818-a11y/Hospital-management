@@ -485,13 +485,38 @@ export function PatientsView({
               <h3 className="font-display text-base font-semibold text-slate-900">
                 Register Patient &amp; Care Intake
               </h3>
-              <button
-                type="button"
-                onClick={() => setShowAddModal(false)}
-                className="rounded-md p-1 text-slate-400 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setNewForm({
+                      name: "Riya Deshpande",
+                      age: "31",
+                      gender: "Female",
+                      phone: "+91 98110 44590",
+                      address: "19 Karve Nagar, Pune",
+                      bloodGroup: "A+",
+                      diagnosis: "Acute Sinusitis",
+                      vitals: "BP 118/76 mmHg, Pulse 78 bpm, Temp 99.1°F",
+                      medications: "Amoxicillin 500mg TID, Saline Nasal Spray",
+                      careNotes: "Review response after 5 days.",
+                      assignedDoctorId: doctors[0]?.id ? String(doctors[0].id) : "",
+                      ward: "OPD General",
+                      admissionStatus: "Outpatient",
+                    })
+                  }
+                  className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Fill Sample Values
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(false)}
+                  className="rounded-md p-1 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
             <form onSubmit={handleCreate} className="mt-4 space-y-3 text-xs">
               <div className="grid grid-cols-2 gap-3">

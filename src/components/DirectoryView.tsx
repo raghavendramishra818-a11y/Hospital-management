@@ -248,13 +248,43 @@ export function DirectoryView({
               <h3 className="font-display text-base font-semibold text-slate-900">
                 {isDoctors ? "Add Doctor" : "Add Hospital Staff Member"}
               </h3>
-              <button
-                type="button"
-                onClick={() => setShowAdd(false)}
-                className="rounded-md p-1 text-slate-400 hover:text-slate-700"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isDoctors) {
+                      setDocForm({
+                        name: "Dr. Siddharth Kulkarni",
+                        post: "Consultant Pulmonologist",
+                        specialization: "Pulmonology",
+                        department: "Respiratory Medicine",
+                        shift: "Evening",
+                        phone: "+91 98201 11299",
+                        room: "OPD-212",
+                      });
+                    } else {
+                      setStaffForm({
+                        name: "Pooja Sawant",
+                        post: "Senior Dialysis Technician",
+                        department: "Nephrology & Dialysis",
+                        shift: "Morning",
+                        phone: "+91 98201 22199",
+                        station: "Dialysis Bay 2",
+                      });
+                    }
+                  }}
+                  className="rounded-md border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Fill Sample Values
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAdd(false)}
+                  className="rounded-md p-1 text-slate-400 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
             {isDoctors ? (
               <form onSubmit={handleSaveDoctor} className="mt-4 space-y-3 text-xs">

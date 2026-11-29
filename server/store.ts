@@ -2,12 +2,29 @@ import fs from "node:fs";
 import path from "node:path";
 import type {
   Appointment,
+  AuthUser,
   Doctor,
   HMSStatePayload,
   Patient,
   StaffMember,
   UserRole,
 } from "../src/types/hms.ts";
+import { decryptField, encryptField } from "./crypto.ts";
+
+export interface StoredUserRecord {
+  id: number;
+  name: string;
+  email: string;
+  role: UserRole;
+  passwordHash: string;
+  emailVerified: boolean;
+  createdAt: string;
+}
+
+interface UsersStoreData {
+  nextUserId: number;
+  users: StoredUserRecord[];
+}
 
 interface StoreData {
   nextPatientId: number;
@@ -17,19 +34,44 @@ interface StoreData {
   patients: Patient[];
   doctors: Doctor[];
   staff: StaffMember[];
-  appointments: (Appointment & { patientSessionCreated?: boolean })[];
+  appointments: Appointment[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), "data");
 const DATA_FILE = path.resolve(DATA_DIR, "hospital-db.json");
+const USERS_FILE = path.resolve(DATA_DIR, "users-db.json");
+
+function encryptPatientRecord(p: Patient): Patient {
+  return {
+    ...p,
+    phone: encryptField(p.phone),
+    address: encryptField(p.address),
+    diagnosis: encryptField(p.diagnosis),
+    vitals: encryptField(p.vitals),
+    medications: encryptField(p.medications),
+    careNotes: encryptField(p.careNotes),
+  };
+}
+
+function decryptPatientRecord(p: Patient): Patient {
+  return {
+    ...p,
+    phone: decryptField(p.phone),
+    address: decryptField(p.address),
+    diagnosis: decryptField(p.diagnosis),
+    vitals: decryptField(p.vitals),
+    medications: decryptField(p.medications),
+    careNotes: decryptField(p.careNotes),
+  };
+}
 
 function createInitialData(): StoreData {
   const now = new Date().toISOString();
   return {
-    nextPatientId: 6,
-    nextDoctorId: 5,
-    nextStaffId: 7,
-    nextAppointmentId: 6,
+    nextPatientId: 7,
+    nextDoctorId: 7,
+    nextStaffId: 9,
+    nextAppointmentId: 7,
     doctors: [
       {
         id: 1,
@@ -74,6 +116,28 @@ function createInitialData(): StoreData {
         phone: "+91 98201 11204",
         room: "OPD-118",
         availability: "On Call",
+      },
+      {
+        id: 5,
+        name: "Dr. Vikramaditya Nair",
+        post: "Chief Neurologist",
+        specialization: "Neurology",
+        department: "Neurosciences",
+        shift: "Morning",
+        phone: "+91 98201 11205",
+        room: "OPD-305",
+        availability: "On Duty",
+      },
+      {
+        id: 6,
+        name: "Dr. Farah Siddiqui",
+        post: "Emergency & Trauma Attending",
+        specialization: "Emergency Medicine",
+        department: "Emergency & Triage",
+        shift: "Night",
+        phone: "+91 98201 11206",
+        room: "ER-Bay 1",
+        availability: "On Duty",
       },
     ],
     staff: [
@@ -130,6 +194,24 @@ function createInitialData(): StoreData {
         shift: "Night",
         phone: "+91 98201 22106",
         station: "Ward Floor 3",
+      },
+      {
+        id: 7,
+        name: "Harish Menon",
+        post: "Senior OT Scrub Nurse",
+        department: "Surgical Suite",
+        shift: "Evening",
+        phone: "+91 98201 22107",
+        station: "OT Complex 1",
+      },
+      {
+        id: 8,
+        name: "Kavita Deshpande",
+        post: "Triage & Emergency Nurse",
+        department: "Emergency & Triage",
+        shift: "Night",
+        phone: "+91 98201 22108",
+        station: "ER Triage Desk",
       },
     ],
     patients: [
@@ -218,6 +300,23 @@ function createInitialData(): StoreData {
         admissionStatus: "Outpatient",
         updatedAt: now,
       },
+      {
+        id: 6,
+        name: "Nandini Gokhale",
+        age: 49,
+        gender: "Female",
+        phone: "+91 98110 44506",
+        address: "55 Shivajinagar, Pune",
+        bloodGroup: "B-",
+        diagnosis: "Chronic Migraine with Aura",
+        vitals: "BP 122/78 mmHg, Pulse 70 bpm, SpO2 99%, Temp 98.4°F",
+        medications: "Sumatriptan 50mg PRN, Propranolol 40mg OD",
+        careNotes: "MRI brain normal. Headache diary review scheduled in 2 weeks.",
+        assignedDoctorId: 5,
+        ward: "Neurology OPD",
+        admissionStatus: "Outpatient",
+        updatedAt: now,
+      },
     ],
     appointments: [
       {
@@ -275,15 +374,70 @@ function createInitialData(): StoreData {
         reason: "Pediatric Throat Re-evaluation",
         status: "Scheduled",
       },
+      {
+        id: 6,
+        patientId: 6,
+        patientName: "Nandini Gokhale",
+        doctorId: 5,
+        doctorName: "Dr. Vikramaditya Nair",
+        appointmentDate: "2026-11-30",
+        appointmentTime: "11:15",
+        reason: "Migraine Diary & MRI Follow-up",
+        status: "Scheduled",
+      },
     ],
   };
 }
 
 class HMSStore {
   private data: StoreData;
+  private usersData: UsersStoreData;
 
   constructor() {
+    this.usersData = this.loadUsers();
     this.data = this.load();
+  }
+
+  private loadUsers(): UsersStoreData {
+    try {
+      if (fs.existsSync(USERS_FILE)) {
+        const raw = fs.readFileSync(USERS_FILE, "utf8");
+        const parsed = JSON.parse(raw) as UsersStoreData;
+        if (parsed && Array.isArray(parsed.users)) {
+          return {
+            nextUserId: parsed.nextUserId ?? 1,
+            users: parsed.users,
+          };
+        }
+      }
+      // Migrate legacy users from hospital-db.json if present
+      if (fs.existsSync(DATA_FILE)) {
+        const rawMain = fs.readFileSync(DATA_FILE, "utf8");
+        const parsedMain = JSON.parse(rawMain) as { nextUserId?: number; users?: StoredUserRecord[] };
+        if (Array.isArray(parsedMain.users) && parsedMain.users.length > 0) {
+          const migrated: UsersStoreData = {
+            nextUserId: parsedMain.nextUserId ?? parsedMain.users.length + 1,
+            users: parsedMain.users,
+          };
+          this.persistUsers(migrated);
+          return migrated;
+        }
+      }
+    } catch {
+      // Fallback to empty users list
+    }
+    return { nextUserId: 1, users: [] };
+  }
+
+  private persistUsers(snapshot: UsersStoreData = this.usersData): void {
+    try {
+      if (!fs.existsSync(DATA_DIR)) {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+      }
+      fs.writeFileSync(USERS_FILE, JSON.stringify(snapshot, null, 2), "utf8");
+    } catch {
+      // Keep in-memory users store active
+    }
   }
 
   private load(): StoreData {
@@ -292,11 +446,21 @@ class HMSStore {
         const raw = fs.readFileSync(DATA_FILE, "utf8");
         const parsed = JSON.parse(raw) as StoreData;
         if (parsed && Array.isArray(parsed.patients) && Array.isArray(parsed.doctors)) {
-          return parsed;
+          const decryptedPatients = parsed.patients.map(decryptPatientRecord);
+          return {
+            nextPatientId: parsed.nextPatientId ?? 7,
+            nextDoctorId: parsed.nextDoctorId ?? 7,
+            nextStaffId: parsed.nextStaffId ?? 9,
+            nextAppointmentId: parsed.nextAppointmentId ?? 7,
+            patients: decryptedPatients,
+            doctors: parsed.doctors,
+            staff: parsed.staff,
+            appointments: parsed.appointments,
+          };
         }
       }
     } catch {
-      // Fall back to fresh seed data if file is missing or corrupt
+      // Re-seed clinical dataset if encryption key changed across restarts
     }
     const seeded = createInitialData();
     this.persist(seeded);
@@ -308,21 +472,79 @@ class HMSStore {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
-      fs.writeFileSync(DATA_FILE, JSON.stringify(snapshot, null, 2), "utf8");
+      const encryptedSnapshot: StoreData = {
+        ...snapshot,
+        patients: snapshot.patients.map(encryptPatientRecord),
+      };
+      fs.writeFileSync(DATA_FILE, JSON.stringify(encryptedSnapshot, null, 2), "utf8");
     } catch {
-      // Ignore write errors in read-only filesystems while keeping in-memory state intact
+      // Keep in-memory store active if disk is read-only
     }
   }
 
-  public getStateForRole(role: UserRole): HMSStatePayload {
+  // -------------------------------------------------------------------------
+  // Auth & User Management
+  // -------------------------------------------------------------------------
+  public hasRoleAccount(role: UserRole): boolean {
+    return this.usersData.users.some((u) => u.role === role);
+  }
+
+  public findUserByEmailAndRole(email: string, role: UserRole): StoredUserRecord | undefined {
+    const normalized = email.trim().toLowerCase();
+    return this.usersData.users.find((u) => u.email === normalized && u.role === role);
+  }
+
+  public findUserById(id: number): StoredUserRecord | undefined {
+    return this.usersData.users.find((u) => u.id === id);
+  }
+
+  public listPublicUsers(): AuthUser[] {
+    return this.usersData.users.map(({ passwordHash: _, ...rest }) => rest);
+  }
+
+  public createUser(input: {
+    name: string;
+    email: string;
+    role: UserRole;
+    passwordHash: string;
+    emailVerified: boolean;
+  }): AuthUser {
+    const normalizedEmail = input.email.trim().toLowerCase();
+    const record: StoredUserRecord = {
+      id: this.usersData.nextUserId++,
+      name: input.name.trim(),
+      email: normalizedEmail,
+      role: input.role,
+      passwordHash: input.passwordHash,
+      emailVerified: input.emailVerified,
+      createdAt: new Date().toISOString(),
+    };
+    this.usersData.users.unshift(record);
+    this.persistUsers();
+    const { passwordHash: _, ...safeUser } = record;
+    return safeUser;
+  }
+
+  public deleteUser(id: number): boolean {
+    const before = this.usersData.users.length;
+    this.usersData.users = this.usersData.users.filter((u) => u.id !== id);
+    if (this.usersData.users.length !== before) {
+      this.persistUsers();
+      return true;
+    }
+    return false;
+  }
+
+  // -------------------------------------------------------------------------
+  // Role-Scoped HMS Data
+  // -------------------------------------------------------------------------
+  public getStateForRole(role: UserRole, userId?: number): HMSStatePayload {
     const isPatient = role === "patient";
 
     const visiblePatients = isPatient ? [] : this.data.patients;
     const visibleAppointments = isPatient
-      ? this.data.appointments
-          .filter((a) => a.patientSessionCreated)
-          .map(({ patientSessionCreated: _, ...rest }) => rest)
-      : this.data.appointments.map(({ patientSessionCreated: _, ...rest }) => rest);
+      ? this.data.appointments.filter((a) => userId !== undefined && a.ownerUserId === userId)
+      : this.data.appointments;
 
     return {
       role,
@@ -334,13 +556,13 @@ class HMSStore {
         totalPatients: isPatient ? 0 : this.data.patients.length,
         inpatients: isPatient
           ? 0
-          : this.data.patients.filter((p) => p.admissionStatus === "Inpatient" || p.admissionStatus === "Observation").length,
+          : this.data.patients.filter(
+              (p) => p.admissionStatus === "Inpatient" || p.admissionStatus === "Observation"
+            ).length,
         totalDoctors: this.data.doctors.length,
         doctorsOnDuty: this.data.doctors.filter((d) => d.availability === "On Duty").length,
         totalStaff: this.data.staff.length,
-        scheduledAppointments: isPatient
-          ? visibleAppointments.filter((a) => a.status === "Scheduled").length
-          : this.data.appointments.filter((a) => a.status === "Scheduled").length,
+        scheduledAppointments: visibleAppointments.filter((a) => a.status === "Scheduled").length,
       },
     };
   }
@@ -387,9 +609,7 @@ class HMSStore {
 
     return matched.map((p) => {
       const assignedDoctor = this.data.doctors.find((d) => d.id === p.assignedDoctorId) ?? null;
-      const appointments = this.data.appointments
-        .filter((a) => a.patientId === p.id)
-        .map(({ patientSessionCreated: _, ...rest }) => rest);
+      const appointments = this.data.appointments.filter((a) => a.patientId === p.id);
       return {
         ...p,
         assignedDoctor: assignedDoctor
@@ -594,7 +814,7 @@ class HMSStore {
     appointmentDate: string;
     appointmentTime?: string;
     reason?: string;
-    createdByPatientRole?: boolean;
+    ownerUserId?: number;
   }): { appointment?: Appointment; error?: string } {
     const doctor =
       typeof input.doctorId === "number"
@@ -618,7 +838,6 @@ class HMSStore {
 
     if (!patient) {
       if (input.patientName && input.patientName.trim()) {
-        // Register walk-in patient minimally for appointment scheduling
         patient = this.addPatient({
           name: input.patientName.trim(),
           age: 30,
@@ -633,7 +852,7 @@ class HMSStore {
       }
     }
 
-    const appt: Appointment & { patientSessionCreated?: boolean } = {
+    const appt: Appointment = {
       id: this.data.nextAppointmentId++,
       patientId: patient.id,
       patientName: patient.name,
@@ -643,13 +862,12 @@ class HMSStore {
       appointmentTime: (input.appointmentTime ?? "10:00").trim(),
       reason: (input.reason ?? "General Consultation").trim(),
       status: "Scheduled",
-      patientSessionCreated: Boolean(input.createdByPatientRole),
+      ownerUserId: input.ownerUserId,
     };
 
     this.data.appointments.unshift(appt);
     this.persist();
-    const { patientSessionCreated: _, ...cleanAppt } = appt;
-    return { appointment: cleanAppt };
+    return { appointment: appt };
   }
 
   public updateAppointmentStatus(
@@ -668,8 +886,7 @@ class HMSStore {
     if (!appt) return null;
     appt.status = status;
     this.persist();
-    const { patientSessionCreated: _, ...cleanAppt } = appt;
-    return cleanAppt;
+    return appt;
   }
 
   public deleteAppointment(id: number): boolean {

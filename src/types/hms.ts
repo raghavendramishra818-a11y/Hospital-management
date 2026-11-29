@@ -1,6 +1,21 @@
 export type UserRole = "patient" | "doctor" | "admin";
 
-export type ScreenId = "dashboard" | "patients" | "doctors" | "staff" | "appointments";
+export type ScreenId = "dashboard" | "patients" | "doctors" | "staff" | "appointments" | "users";
+
+export interface AuthUser {
+  id: number;
+  name: string;
+  email: string;
+  role: UserRole;
+  emailVerified: boolean;
+  createdAt: string;
+}
+
+export interface BootstrapStatus {
+  hasAdmin: boolean;
+  hasDoctor: boolean;
+  smtpConfigured: boolean;
+}
 
 export interface Patient {
   id: number;
@@ -52,6 +67,7 @@ export interface Appointment {
   appointmentTime: string;
   reason: string;
   status: "Scheduled" | "Completed" | "Cancelled";
+  ownerUserId?: number;
 }
 
 export interface HMSStatePayload {

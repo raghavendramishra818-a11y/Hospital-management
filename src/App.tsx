@@ -3,8 +3,10 @@ import {
   Bot,
   Calendar,
   LayoutDashboard,
+  LogOut,
   Menu,
   Search,
+  ShieldCheck,
   Stethoscope,
   UserCheck,
   Users,
@@ -12,13 +14,16 @@ import {
 } from "lucide-react";
 import { AIAssistantPanel } from "./components/AIAssistantPanel";
 import { AppointmentsView } from "./components/AppointmentsView";
+import { AuthGate } from "./components/AuthGate";
 import { DashboardView } from "./components/DashboardView";
 import { DirectoryView } from "./components/DirectoryView";
 import { PatientsView } from "./components/PatientsView";
+import { UsersView } from "./components/UsersView";
 import type {
   AIAction,
   AIChatMessage,
   Appointment,
+  AuthUser,
   Doctor,
   HMSStatePayload,
   Patient,
@@ -44,14 +49,18 @@ const EMPTY_STATE: HMSStatePayload = {
 };
 
 export default function App() {
-  const [role, setRole] = useState<UserRole>("doctor");
+  // In-memory session token & user (never persisted in localStorage/sessionStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+
   const [activeScreen, setActiveScreen] = useState<ScreenId>("dashboard");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedPatientId, setSelectedPatientId] = useState<number | null>(null);
   const [preselectedDoctorName, setPreselectedDoctorName] = useState<string | null>(null);
 
   const [hmsState, setHmsState] = useState<HMSStatePayload>(EMPTY_STATE);
-  const [loadingState, setLoadingState] = useState(true);
+  const [adminUsers, setAdminUsers] = useState<AuthUser[]>([]);
+  const [loadingState, setLoadingState] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -60,45 +69,86 @@ export default function App() {
   const [aiLoading, setAiLoading] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
 
-  const fetchHMSState = useCallback(async (targetRole: UserRole) => {
-    try {
-      setLoadingState(true);
-      const res = await fetch(`/api/hms/state?role=${targetRole}`, {
-        headers: { "x-hms-role": targetRole },
-      });
-      if (!res.ok) {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(body.error || "Unable to load hospital data.");
-      }
-      const data = (await res.json()) as HMSStatePayload;
-      setHmsState(data);
-      setBannerError(null);
-    } catch (err) {
-      setBannerError(err instanceof Error ? err.message : "Failed to load hospital data.");
-    } finally {
-      setLoadingState(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void fetchHMSState(role);
-  }, [role, fetchHMSState]);
-
-  const handleRoleSwitch = (nextRole: UserRole) => {
-    setRole(nextRole);
+  const handleSignOut = useCallback(() => {
+    setAuthToken(null);
+    setAuthUser(null);
+    setHmsState(EMPTY_STATE);
+    setAdminUsers([]);
+    setChatMessages([]);
+    setAiError(null);
+    setBannerError(null);
+    setActiveScreen("dashboard");
     setSearchQuery("");
     setSelectedPatientId(null);
-    setAiError(null);
-    if (nextRole === "patient" && activeScreen === "patients") {
-      setActiveScreen("doctors");
-    }
-  };
+  }, []);
 
-  const handleNavigate = useCallback((screen: ScreenId, nextSearch = "") => {
+  const fetchHMSState = useCallback(
+    async (token: string, role: UserRole) => {
+      try {
+        setLoadingState(true);
+        const res = await fetch("/api/hms/state", {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401) {
+          handleSignOut();
+          return;
+        }
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error || "Unable to load hospital data.");
+        }
+        const data = (await res.json()) as HMSStatePayload;
+        setHmsState(data);
+        setBannerError(null);
+
+        if (role === "admin") {
+          const usersRes = await fetch("/api/admin/users", {
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (usersRes.ok) {
+            const usersData = (await usersRes.json()) as { users: AuthUser[] };
+            setAdminUsers(usersData.users);
+          }
+        }
+      } catch (err) {
+        setBannerError(err instanceof Error ? err.message : "Failed to load hospital data.");
+      } finally {
+        setLoadingState(false);
+      }
+    },
+    [handleSignOut]
+  );
+
+  useEffect(() => {
+    if (authToken && authUser) {
+      void fetchHMSState(authToken, authUser.role);
+    }
+  }, [authToken, authUser, fetchHMSState]);
+
+  if (!authToken || !authUser) {
+    return (
+      <AuthGate
+        onAuthenticated={(token, user) => {
+          setAuthToken(token);
+          setAuthUser(user);
+          setActiveScreen("dashboard");
+          setSearchQuery("");
+          setSelectedPatientId(null);
+          setChatMessages([]);
+          setAiError(null);
+          setBannerError(null);
+        }}
+      />
+    );
+  }
+
+  const role = authUser.role;
+
+  const handleNavigate = (screen: ScreenId, nextSearch = "") => {
     setActiveScreen(screen);
     setSearchQuery(nextSearch);
     setMobileNavOpen(false);
-  }, []);
+  };
 
   const handleSendAI = async (text: string) => {
     const nowLabel = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -121,14 +171,18 @@ export default function App() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-hms-role": role,
+          Authorization: `Bearer ${authToken}`,
         },
         body: JSON.stringify({
-          role,
           message: text,
           history: nextHistory.map((m) => ({ sender: m.sender, text: m.text })),
         }),
       });
+
+      if (res.status === 401) {
+        handleSignOut();
+        return;
+      }
 
       const body = (await res.json().catch(() => ({}))) as {
         reply?: string;
@@ -152,7 +206,6 @@ export default function App() {
 
       setChatMessages((prev) => [...prev, assistantMsg]);
 
-      // Apply autonomous navigation and refresh data if mutated
       let mutated = false;
       for (const action of actions) {
         if (action.type === "mutate") {
@@ -170,7 +223,7 @@ export default function App() {
       }
 
       if (mutated) {
-        await fetchHMSState(role);
+        await fetchHMSState(authToken, role);
       }
     } catch (err) {
       setAiError(err instanceof Error ? err.message : "Failed to reach CarePoint AI.");
@@ -184,10 +237,14 @@ export default function App() {
       method,
       headers: {
         "Content-Type": "application/json",
-        "x-hms-role": role,
+        Authorization: `Bearer ${authToken}`,
       },
-      body: payload !== undefined ? JSON.stringify({ ...(payload as object), role }) : undefined,
+      body: payload !== undefined ? JSON.stringify(payload) : undefined,
     });
+    if (res.status === 401) {
+      handleSignOut();
+      return;
+    }
     if (!res.ok) {
       const body = (await res.json().catch(() => ({}))) as { error?: string };
       const msg = body.error || "Operation failed.";
@@ -195,7 +252,7 @@ export default function App() {
       throw new Error(msg);
     }
     setBannerError(null);
-    await fetchHMSState(role);
+    await fetchHMSState(authToken, role);
   };
 
   const navItems: { id: ScreenId; label: string; icon: typeof LayoutDashboard }[] = [
@@ -204,6 +261,9 @@ export default function App() {
     { id: "doctors", label: "Doctors", icon: Stethoscope },
     { id: "staff", label: "Staff", icon: UserCheck },
     { id: "appointments", label: "Appointments", icon: Calendar },
+    ...(role === "admin"
+      ? [{ id: "users" as ScreenId, label: "Users", icon: ShieldCheck }]
+      : []),
   ];
 
   return (
@@ -236,7 +296,9 @@ export default function App() {
             type="button"
             onClick={() => handleNavigate("dashboard")}
             className={`whitespace-nowrap shrink-0 transition-colors hover:text-slate-950 ${
-              activeScreen === "dashboard" ? "text-slate-950 underline underline-offset-8 decoration-teal-700" : ""
+              activeScreen === "dashboard"
+                ? "text-slate-950 underline underline-offset-8 decoration-teal-700"
+                : ""
             }`}
           >
             Dashboard
@@ -245,7 +307,9 @@ export default function App() {
             type="button"
             onClick={() => handleNavigate("patients")}
             className={`whitespace-nowrap shrink-0 transition-colors hover:text-slate-950 ${
-              activeScreen === "patients" ? "text-slate-950 underline underline-offset-8 decoration-teal-700" : ""
+              activeScreen === "patients"
+                ? "text-slate-950 underline underline-offset-8 decoration-teal-700"
+                : ""
             }`}
           >
             Patient Care
@@ -265,7 +329,9 @@ export default function App() {
             type="button"
             onClick={() => handleNavigate("appointments")}
             className={`whitespace-nowrap shrink-0 transition-colors hover:text-slate-950 ${
-              activeScreen === "appointments" ? "text-slate-950 underline underline-offset-8 decoration-teal-700" : ""
+              activeScreen === "appointments"
+                ? "text-slate-950 underline underline-offset-8 decoration-teal-700"
+                : ""
             }`}
           >
             Appointments
@@ -307,7 +373,9 @@ export default function App() {
                       : "text-slate-600 hover:bg-slate-50 hover:text-slate-900"
                   }`}
                 >
-                  <Icon className={`h-4 w-4 shrink-0 ${isActive ? "text-teal-700" : "text-slate-400"}`} />
+                  <Icon
+                    className={`h-4 w-4 shrink-0 ${isActive ? "text-teal-700" : "text-slate-400"}`}
+                  />
                   <span>{item.label}</span>
                 </button>
               );
@@ -315,45 +383,40 @@ export default function App() {
           </nav>
 
           <div className="mt-8 border-t border-slate-100 pt-4 px-3">
-            <p className="text-xs font-medium text-slate-900">Access Scope</p>
+            <p className="text-xs font-medium text-slate-900">Verified Session</p>
             <p className="mt-1 text-xs leading-relaxed text-slate-500">
               {role === "patient"
-                ? "Patient mode shows doctor & staff names, posts, and appointment booking while protecting clinical patient records."
+                ? "Patient portal shows doctor & staff posts and your personal appointments while protecting other patients' records."
                 : role === "doctor"
-                  ? "Doctor mode grants full access to patient care dossiers, vitals, diagnoses, and autonomous UI navigation."
-                  : "Admin mode provides full hospital management across patients, doctors, staff, and schedules."}
+                  ? "Doctor portal unlocks encrypted patient care dossiers, vitals, diagnoses, and autonomous UI navigation."
+                  : "Admin portal grants full hospital governance and encrypted account provisioning."}
             </p>
           </div>
         </aside>
 
         {/* Main Workspace */}
         <main className="flex-1 min-w-0 p-6 lg:p-8 overflow-y-auto">
-          {/* Workspace Toolbar: Role Switcher + Global Search */}
+          {/* Workspace Toolbar: Verified Account Info + Sign Out + Search */}
           <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5">
-            <div className="flex flex-wrap items-center gap-4">
-              <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
-                {(["patient", "doctor", "admin"] as const).map((r) => (
-                  <button
-                    key={r}
-                    type="button"
-                    onClick={() => handleRoleSwitch(r)}
-                    className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-colors whitespace-nowrap shrink-0 ${
-                      role === r
-                        ? "bg-white text-slate-900 shadow-sm"
-                        : "text-slate-600 hover:text-slate-900"
-                    }`}
-                  >
-                    {r} Mode
-                  </button>
-                ))}
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="text-xs">
+                <p className="font-semibold text-slate-900">{authUser.name}</p>
+                <p className="text-slate-500">
+                  <span className="capitalize font-medium text-teal-700">{authUser.role}</span>
+                  <span aria-hidden="true"> · </span>
+                  <span>{authUser.email}</span>
+                  <span aria-hidden="true"> · </span>
+                  <span>Email verified</span>
+                </p>
               </div>
-              <span className="text-xs text-slate-500">
-                {role === "patient"
-                  ? "Viewing Doctors & Staff Directory"
-                  : role === "doctor"
-                    ? "Viewing Clinical Care & Patient Records"
-                    : "Full Administrative Control"}
-              </span>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Sign Out
+              </button>
             </div>
 
             <div className="relative w-full sm:w-72">
@@ -457,6 +520,16 @@ export default function App() {
                     apiMutate(`/api/appointments/${id}`, "PATCH", { status })
                   }
                   onDeleteAppointment={(id) => apiMutate(`/api/appointments/${id}`, "DELETE")}
+                />
+              )}
+
+              {activeScreen === "users" && role === "admin" && (
+                <UsersView
+                  users={adminUsers}
+                  currentUserId={authUser.id}
+                  searchQuery={searchQuery}
+                  onCreateUser={(payload) => apiMutate("/api/admin/users", "POST", payload)}
+                  onDeleteUser={(id) => apiMutate(`/api/admin/users/${id}`, "DELETE")}
                 />
               )}
             </>

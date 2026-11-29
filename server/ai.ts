@@ -248,9 +248,13 @@ function executeToolCall(
   name: string,
   args: Record<string, unknown>,
   role: UserRole,
+  userId: number,
   actions: AIAction[]
 ): Record<string, unknown> {
-  const validScreens: ScreenId[] = ["dashboard", "patients", "doctors", "staff", "appointments"];
+  const validScreens: ScreenId[] =
+    role === "admin"
+      ? ["dashboard", "patients", "doctors", "staff", "appointments", "users"]
+      : ["dashboard", "patients", "doctors", "staff", "appointments"];
 
   switch (name) {
     case "navigate_to": {
@@ -310,7 +314,7 @@ function executeToolCall(
         appointmentDate: String(args.appointment_date ?? new Date().toISOString().slice(0, 10)),
         appointmentTime: typeof args.appointment_time === "string" ? args.appointment_time : "10:30",
         reason: typeof args.reason === "string" ? args.reason : "Consultation",
-        createdByPatientRole: role === "patient",
+        ownerUserId: role === "patient" ? userId : undefined,
       });
       if (res.error) return { error: res.error };
       actions.push({ type: "mutate", label: `Scheduled appointment for ${res.appointment?.patientName}` });
@@ -488,6 +492,8 @@ function executeToolCall(
 export async function runHospitalAssistant(params: {
   message: string;
   role: UserRole;
+  userId: number;
+  userName: string;
   history: { sender: "user" | "assistant"; text: string }[];
 }): Promise<{ reply: string; actions: AIAction[] }> {
   const ai = getAIClient();
@@ -496,7 +502,7 @@ export async function runHospitalAssistant(params: {
 
   const systemInstruction = [
     `You are CarePoint AI, the integrated assistant inside CarePoint Hospital Management System.`,
-    `Active user role: ${params.role.toUpperCase()}.`,
+    `Authenticated user: ${params.userName} (Role: ${params.role.toUpperCase()}).`,
     params.role === "patient"
       ? `PATIENT MODE RULES:
 - You CAN give the patient complete information about Doctors and Hospital Staff, clearly stating each person's **Name**, **Post/Designation**, **Department**, **Shift**, and **Room/Station**.
@@ -548,6 +554,7 @@ export async function runHospitalAssistant(params: {
         call.name ?? "",
         (call.args as Record<string, unknown>) ?? {},
         params.role,
+        params.userId,
         actions
       );
       return {
