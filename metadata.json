@@ -1,0 +1,6 @@
+{
+  "name": "CarePoint HMS",
+  "description": "AI-enabled Hospital Management System with autonomous navigation, Patient Directory for doctors and staff posts, and complete Doctor Patient Care dossiers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
